@@ -34,6 +34,7 @@ html, body {
   color: var(--text-main);
   font-family: var(--font-body);
   touch-action: none;
+  overscroll-behavior: none;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -190,6 +191,7 @@ html, body {
 }
 
 .health-track {
+  position: relative;
   width: 100%;
   height: 7px;
   border-radius: 999px;
@@ -197,12 +199,24 @@ html, body {
   overflow: hidden;
 }
 
+.health-ghost {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: rgba(255, 130, 110, 0.72);
+  transition: width 460ms ease 90ms;
+}
+
 .health-fill {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, #358a58, #58b878);
-  transition: width 160ms ease, background 200ms ease;
+  transition: width 140ms ease, background 200ms ease;
 }
 
 .health-fill.warn {
@@ -217,9 +231,23 @@ html, body {
   animation: healthPulse 320ms ease;
 }
 
+.health-pill.heal-pulse {
+  animation: healPulse 360ms ease;
+}
+
+.health-pill.low {
+  border-color: rgba(235, 86, 68, 0.75);
+  box-shadow: 0 0 14px rgba(210, 52, 36, 0.35);
+}
+
 @keyframes healthPulse {
   0%, 100% { transform: scale(1); }
   40% { transform: scale(1.06); background: rgba(140, 28, 20, 0.85); }
+}
+
+@keyframes healPulse {
+  0%, 100% { transform: scale(1); }
+  40% { transform: scale(1.06); background: rgba(28, 108, 60, 0.85); }
 }
 
 .speed-pill {
@@ -227,6 +255,7 @@ html, body {
   align-items: baseline;
   gap: 3px;
   padding: 8px 11px;
+  transition: border-color 200ms ease, box-shadow 200ms ease;
 }
 
 .speed-num {
@@ -236,6 +265,28 @@ html, body {
   line-height: 1;
   font-variant-numeric: tabular-nums;
   color: #f6d59e;
+  transition: color 200ms ease;
+}
+
+.speed-pill.fast .speed-num {
+  color: #ffbe5c;
+}
+
+.speed-pill.rush {
+  border-color: rgba(246, 152, 62, 0.55);
+}
+
+.speed-pill.rush .speed-num {
+  color: #ff9147;
+}
+
+.speed-pill.max {
+  border-color: rgba(240, 88, 68, 0.72);
+  box-shadow: 0 0 14px rgba(232, 92, 52, 0.32);
+}
+
+.speed-pill.max .speed-num {
+  color: #ff6e54;
 }
 
 .speed-unit {
@@ -929,6 +980,48 @@ kbd {
 }
 
 /* ==================== RESPONSIVE ==================== */
+.gameover-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(255, 240, 214, 0.04);
+  border: 1px solid rgba(244, 214, 173, 0.14);
+}
+
+.gameover-progress-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.gameover-pct {
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 700;
+  color: #f6ce91;
+}
+
+.touch-speed-pair {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.gas-btn {
+  border-color: rgba(246, 173, 73, 0.45);
+}
+
+.btn-primary,
+.btn-secondary,
+.btn-ghost,
+.icon-btn,
+.touch-btn,
+.mission-card {
+  touch-action: manipulation;
+}
+
 @media (max-width: 780px) {
   .hud {
     padding: max(8px, var(--safe-top)) max(10px, var(--safe-right)) 0 max(10px, var(--safe-left));
@@ -941,29 +1034,45 @@ kbd {
   }
 
   .health-pill {
-    min-width: 96px;
+    min-width: 86px;
   }
 
-  .speed-pill,
+  .health-value {
+    font-size: 0.92rem;
+  }
+
+  .speed-pill {
+    display: flex;
+    padding: 6px 7px;
+  }
+
+  .speed-num {
+    font-size: 1.05rem;
+  }
+
+  .speed-unit {
+    font-size: 0.58rem;
+  }
+
   .mission-route {
     display: none;
   }
 
   .mission-hud-pill {
-    min-width: 68px;
+    min-width: 54px;
   }
 
   .stat-pill {
-    min-width: 56px;
+    min-width: 48px;
   }
 
   .hud-value {
-    font-size: 1.1rem;
+    font-size: 1.02rem;
   }
 
   .icon-btn {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
     border-radius: 8px;
   }
 
@@ -1009,6 +1118,76 @@ kbd {
 
   .mc-title {
     font-size: 0.85rem;
+  }
+
+  .lane-btn {
+    width: 66px;
+    height: 52px;
+  }
+
+  .speed-btn {
+    width: 50px;
+    height: 44px;
+  }
+
+  .jump-btn {
+    width: 86px;
+    height: 86px;
+  }
+}
+
+@media (max-width: 640px) {
+  .hud {
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: 6px;
+    column-gap: 6px;
+  }
+
+  .hud-left {
+    order: 1;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .hud-right {
+    order: 2;
+    flex: 0 0 auto;
+    gap: 5px;
+  }
+
+  .hud-center {
+    order: 3;
+    flex: 1 1 100%;
+    justify-content: space-between;
+    gap: 5px;
+  }
+
+  .health-pill {
+    flex: 1 1 120px;
+    max-width: 170px;
+    min-width: 108px;
+  }
+
+  .speed-pill {
+    flex: 0 0 auto;
+    padding: 6px 8px;
+  }
+
+  .mission-hud-pill {
+    flex: 1 1 auto;
+    min-width: 72px;
+  }
+
+  .stat-pill {
+    flex: 0 0 auto;
+    min-width: 62px;
+  }
+
+  .warning-banner {
+    top: max(106px, calc(var(--safe-top) + 96px));
+    font-size: 0.85rem;
+    padding: 5px 12px;
   }
 }
 

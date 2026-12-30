@@ -6,6 +6,19 @@
  * auto-rickshaws, cars, oncoming bikes, cows, dogs, potholes, broken roads,
  * waterlogging, road construction, barricades, chai pickups, and particles.
  */
+if (typeof CanvasRenderingContext2D !== 'undefined' && !CanvasRenderingContext2D.prototype.roundRect) {
+  CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h, r) {
+    const rad = Math.min(Array.isArray(r) ? r[0] : (r || 0), Math.abs(w) / 2, Math.abs(h) / 2);
+    this.moveTo(x + rad, y);
+    this.arcTo(x + w, y, x + w, y + h, rad);
+    this.arcTo(x + w, y + h, x, y + h, rad);
+    this.arcTo(x, y + h, x, y, rad);
+    this.arcTo(x, y, x + w, y, rad);
+    this.closePath();
+    return this;
+  };
+}
+
 class StreetRenderer {
   constructor(canvas) {
     this.canvas = canvas;
@@ -290,7 +303,7 @@ class StreetRenderer {
 
     this._drawParticles(ctx, state.particles);
     this._drawFloatingTexts(ctx, state.floatingTexts);
-    this._drawAtmosphere(ctx, w, h, state.speedPx, state.time, state.damageFlash, state.hitFlash, palette);
+    this._drawAtmosphere(ctx, w, h, state.speedPx, state.time, state.damageFlash, state.hitFlash, palette, state.health, state.mode);
 
     ctx.restore();
   }
@@ -2029,11 +2042,12 @@ class StreetRenderer {
 
   _drawParticles(ctx, particles) {
     for (const p of particles) {
-      const alpha = Math.max(0, p.life / p.maxLife);
+      const alpha = Math.max(0, Math.min(1, p.life / (p.maxLife || 1)));
+      const radius = Math.max(0.1, p.size * (p.grow ? 1 + (1 - alpha) * 1.4 : alpha));
       ctx.globalAlpha = alpha * p.alpha;
       ctx.fillStyle = p.color;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.size * (p.grow ? 1 + (1 - alpha) * 1.4 : alpha), 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.globalAlpha = 1;
@@ -2043,7 +2057,7 @@ class StreetRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (const t of texts) {
-      const a = Math.max(0, Math.min(1, t.life / t.maxLife));
+      const a = Math.max(0, Math.min(1, t.life / (t.maxLife || 1)));
       ctx.globalAlpha = a;
       ctx.font = `800 ${t.size || 18}px "Barlow Condensed", sans-serif`;
       ctx.fillStyle = 'rgba(0,0,0,0.6)';
@@ -2055,20 +2069,22 @@ class StreetRenderer {
     ctx.textAlign = 'left';
   }
 
-  _drawAtmosphere(ctx, w, h, speedPx, time, damageFlash, hitFlash, palette) {
+  _drawAtmosphere(ctx, w, h, speedPx, time, damageFlash, hitFlash, palette, health, mode) {
     if (palette.ambientOverlay) {
       ctx.fillStyle = palette.ambientOverlay;
       ctx.fillRect(0, 0, w, h);
     }
 
-    if (speedPx > 380) {
-      const intensity = Math.min(1, (speedPx - 380) / 340);
-      ctx.strokeStyle = `rgba(255, 244, 222, ${0.16 * intensity})`;
-      ctx.lineWidth = 1.3;
-      for (let i = 0; i < 6; i++) {
+    // Crisp speed streaks scaling noticeably as gameplay accelerates
+    if (speedPx > 330) {
+      const intensity = Math.min(1, (speedPx - 330) / 360);
+      ctx.strokeStyle = `rgba(255, 244, 222, ${0.22 * intensity})`;
+      ctx.lineWidth = 1.4;
+      const count = 4 + Math.floor(intensity * 6);
+      for (let i = 0; i < count; i++) {
         const y = ((i * 127 + 60) % h);
-        const len = 45 + ((i * 31) % 60);
-        const x = w - (((time * (650 + i * 80) + i * 240) % (w + 180)) - 90);
+        const len = 45 + ((i * 31) % 60) + intensity * 40;
+        const x = w - (((time * (520 + speedPx * 0.9 + i * 75) + i * 240) % (w + 200)) - 100);
         ctx.beginPath();
         ctx.moveTo(x, y);
         ctx.lineTo(x + len, y);
@@ -2082,10 +2098,13 @@ class StreetRenderer {
     ctx.fillStyle = vg;
     ctx.fillRect(0, 0, w, h);
 
-    if (damageFlash > 0.01) {
+    // Subtle low-health danger pulse while playing
+    const lowAlpha = mode === 'playing' && health <= 30 ? (0.14 + 0.14 * Math.abs(Math.sin(time * 5.2))) : 0;
+    const redAlpha = Math.max(damageFlash * 0.58, lowAlpha);
+    if (redAlpha > 0.01) {
       const dg = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.25, w * 0.5, h * 0.5, Math.max(w, h) * 0.7);
       dg.addColorStop(0, 'rgba(200, 34, 22, 0)');
-      dg.addColorStop(1, `rgba(198, 32, 20, ${damageFlash * 0.58})`);
+      dg.addColorStop(1, `rgba(198, 32, 20, ${redAlpha})`);
       ctx.fillStyle = dg;
       ctx.fillRect(0, 0, w, h);
     }

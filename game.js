@@ -22,10 +22,10 @@
       goalLabel: 'OFFICE GATE',
       targetDist: 450,
       theme: 'morning',
-      startSpeed: 285,     // Comfortable morning start (~38 km/h)
-      maxSpeed: 540,       // Playable Mission 1 cap (~73 km/h)
+      startSpeed: 220,     // Slow, comfortable morning start (~30 km/h)
+      maxSpeed: 590,       // Strong progressive ramp (~80 km/h)
       trafficSpeedMult: 1.0,
-      spawnMin: 1.25,
+      spawnMin: 1.05,
       spawnMax: 2.05,
       reward: 300,
       introScene: 'intro_m1',
@@ -50,11 +50,11 @@
       goalLabel: 'SWEET HOME',
       targetDist: 650,
       theme: 'sunset',
-      startSpeed: 330,     // Brisk evening rush start (~45 km/h)
-      maxSpeed: 605,       // Harder Mission 2 cap (~82 km/h)
-      trafficSpeedMult: 1.15,
-      spawnMin: 0.96,
-      spawnMax: 1.65,
+      startSpeed: 285,     // Faster evening rush start (~38 km/h)
+      maxSpeed: 665,       // Harder Mission 2 cap (~90 km/h)
+      trafficSpeedMult: 1.18,
+      spawnMin: 0.84,
+      spawnMax: 1.62,
       reward: 500,
       introScene: 'intro_m2',
       completeScene: 'complete_m2',
@@ -83,11 +83,11 @@
       goalLabel: 'CITY HOSPITAL',
       targetDist: 850,
       theme: 'dusk',
-      startSpeed: 375,     // Urgent dusk dash (~51 km/h)
-      maxSpeed: 670,       // Maximum playable cap (~90 km/h)
-      trafficSpeedMult: 1.28,
-      spawnMin: 0.78,
-      spawnMax: 1.38,
+      startSpeed: 345,     // Urgent dusk dash (~47 km/h)
+      maxSpeed: 740,       // Maximum playable cap (~100 km/h)
+      trafficSpeedMult: 1.32,
+      spawnMin: 0.68,
+      spawnMax: 1.34,
       reward: 800,
       introScene: 'intro_m3',
       completeScene: 'complete_m3',
@@ -129,8 +129,10 @@
   const canvas = document.getElementById('gameCanvas');
   const hud = document.getElementById('hud');
   const healthPill = document.getElementById('healthPill');
+  const healthGhost = document.getElementById('healthGhost');
   const healthFill = document.getElementById('healthFill');
   const healthValue = document.getElementById('healthValue');
+  const speedPill = document.getElementById('speedPill');
   const speedValue = document.getElementById('speedValue');
   const missionBadge = document.getElementById('missionBadge');
   const missionRoute = document.getElementById('missionRoute');
@@ -184,6 +186,9 @@
   const finalDist = document.getElementById('finalDist');
   const finalBest = document.getElementById('finalBest');
   const finalNear = document.getElementById('finalNear');
+  const finalMissionLabel = document.getElementById('finalMissionLabel');
+  const finalMissionPct = document.getElementById('finalMissionPct');
+  const finalMissionFill = document.getElementById('finalMissionFill');
   const btnRestart = document.getElementById('btnRestart');
   const btnGameoverMenu = document.getElementById('btnGameoverMenu');
 
@@ -195,6 +200,7 @@
   const touchUp = document.getElementById('touchUp');
   const touchDown = document.getElementById('touchDown');
   const touchBrake = document.getElementById('touchBrake');
+  const touchGas = document.getElementById('touchGas');
   const touchJump = document.getElementById('touchJump');
   const rotateTip = document.getElementById('rotateTip');
 
@@ -258,9 +264,11 @@
     goalArchX: null,
     goalLabel: 'OFFICE GATE',
     time: 0,
+    missionTime: 0,
+    speedProgress: 0,
     scroll: 0,
-    baseSpeed: 285,
-    speedPx: 285,
+    baseSpeed: 220,
+    speedPx: 220,
     distance: 0,
     score: 0,
     bonusScore: 0,
@@ -271,12 +279,14 @@
     shake: 0,
     damageFlash: 0,
     hitFlash: 0,
+    hitStopTimer: 0,
     spawnTimer: 1.0,
     pickupTimer: 11.0,
     surpriseTimer: 13.0,
     ambientHornTimer: 7.5,
     warningTimer: 0,
     crashTimer: 0,
+    gameOverHandled: false,
     lastSpawnLane: -1,
     sameLaneCount: 0,
     gameoverLock: 0,
@@ -365,12 +375,18 @@
   }
 
   function addFloatingText(x, y, text, color = '#ffe59c', size = 20) {
+    if (state.floatingTexts.length >= 12) state.floatingTexts.shift();
     state.floatingTexts.push({ x, y, text, color, size, life: 0.9, maxLife: 0.9, vy: -56 });
+  }
+
+  function pushParticle(pt) {
+    if (state.particles.length >= 80) state.particles.shift();
+    state.particles.push(pt);
   }
 
   function spawnDust(x, y, count = 4, color = '#b59d7a', speed = 90) {
     for (let i = 0; i < count; i++) {
-      state.particles.push({
+      pushParticle({
         x: x + (Math.random() - 0.5) * 14,
         y: y + (Math.random() - 0.5) * 6,
         vx: -speed * (0.5 + Math.random() * 0.9),
@@ -387,7 +403,7 @@
 
   function spawnSplash(x, y, count = 16) {
     for (let i = 0; i < count; i++) {
-      state.particles.push({
+      pushParticle({
         x: x + (Math.random() - 0.5) * 30,
         y: y + (Math.random() - 0.5) * 8,
         vx: (Math.random() - 0.65) * 200,
@@ -406,7 +422,7 @@
     for (let i = 0; i < count; i++) {
       const angle = Math.random() * Math.PI * 2;
       const spd = 80 + Math.random() * 210;
-      state.particles.push({
+      pushParticle({
         x, y,
         vx: Math.cos(angle) * spd - 40,
         vy: Math.sin(angle) * spd - 60,
@@ -447,21 +463,58 @@
     btnStartLabel.textContent = `PLAY MISSION ${state.missionIndex + 1}`;
   }
 
-  function updateHUD() {
+  const lastHud = { hp: -1, kmh: -1, score: -1, dist: -1, pct: -1, badge: '', speedTier: '' };
+
+  function updateHUD(force = false) {
     const m = currentMission();
-    const hp = Math.max(0, Math.round(state.health));
-    healthValue.textContent = hp;
-    healthFill.style.width = `${hp}%`;
-    healthFill.classList.toggle('warn', hp <= 55 && hp > 30);
-    healthFill.classList.toggle('danger', hp <= 30);
+    const hp = clamp(Math.round(state.health), 0, state.maxHealth);
+    if (force || hp !== lastHud.hp) {
+      lastHud.hp = hp;
+      healthValue.textContent = `${hp}/${state.maxHealth}`;
+      healthFill.style.width = `${hp}%`;
+      if (healthGhost) healthGhost.style.width = `${hp}%`;
+      healthFill.classList.toggle('warn', hp <= 55 && hp > 30);
+      healthFill.classList.toggle('danger', hp <= 30);
+      healthPill.classList.toggle('low', hp <= 30 && hp > 0);
+    }
 
     const kmh = Math.round(state.speedPx * 0.135);
-    speedValue.textContent = kmh;
-    missionBadge.textContent = m.badge;
-    missionRoute.textContent = m.route;
-    missionProgressFill.style.width = `${Math.min(100, (state.distance / m.targetDist) * 100)}%`;
-    scoreValue.textContent = Math.floor(state.score).toLocaleString();
-    distanceValue.textContent = `${Math.floor(state.distance)}m`;
+    const ratio = clamp((state.speedPx - m.startSpeed) / Math.max(1, m.maxSpeed - m.startSpeed), 0, 1);
+    const tier = ratio > 0.86 ? 'max' : ratio > 0.58 ? 'rush' : ratio > 0.28 ? 'fast' : '';
+    if (force || kmh !== lastHud.kmh || tier !== lastHud.speedTier) {
+      lastHud.kmh = kmh;
+      lastHud.speedTier = tier;
+      speedValue.textContent = kmh;
+      if (speedPill) {
+        speedPill.classList.toggle('fast', tier === 'fast');
+        speedPill.classList.toggle('rush', tier === 'rush');
+        speedPill.classList.toggle('max', tier === 'max');
+      }
+    }
+
+    if (force || m.badge !== lastHud.badge) {
+      lastHud.badge = m.badge;
+      missionBadge.textContent = m.badge;
+      missionRoute.textContent = m.route;
+    }
+
+    const pct = Math.min(100, Math.round((state.distance / m.targetDist) * 100));
+    if (force || pct !== lastHud.pct) {
+      lastHud.pct = pct;
+      missionProgressFill.style.width = `${pct}%`;
+    }
+
+    const sc = Math.floor(state.score);
+    if (force || sc !== lastHud.score) {
+      lastHud.score = sc;
+      scoreValue.textContent = sc.toLocaleString();
+    }
+
+    const di = Math.floor(state.distance);
+    if (force || di !== lastHud.dist) {
+      lastHud.dist = di;
+      distanceValue.textContent = `${di}m`;
+    }
   }
 
   function setTouchControlsVisible(show) {
@@ -478,28 +531,48 @@
   }
 
   // ==================== MISSION FLOW ====================
+  let crashTimeoutId = null;
+
+  function clearInputsAndTimers() {
+    if (crashTimeoutId !== null) {
+      clearTimeout(crashTimeoutId);
+      crashTimeoutId = null;
+    }
+    keys.left = false;
+    keys.right = false;
+    keys.jumpHeld = false;
+    [touchUp, touchDown, touchBrake, touchGas, touchJump].forEach((el) => {
+      if (el) el.classList.remove('active');
+    });
+  }
+
   function resetRun() {
+    clearInputsAndTimers();
     const m = currentMission();
     state.theme = m.theme;
     state.goalLabel = m.goalLabel;
     state.goalArchX = null;
+    state.missionTime = 0;
+    state.speedProgress = 0;
     state.baseSpeed = m.startSpeed;
     state.speedPx = m.startSpeed;
     state.distance = 0;
     state.score = 0;
     state.bonusScore = 0;
-    state.health = 100;
+    state.health = state.maxHealth;
     state.dodged = 0;
     state.nearMisses = 0;
     state.shake = 0;
     state.damageFlash = 0;
     state.hitFlash = 0;
-    state.spawnTimer = 1.1;
+    state.hitStopTimer = 0;
+    state.spawnTimer = 1.05;
     state.pickupTimer = 12.0;
     state.surpriseTimer = Math.max(9.5, 14.5 - m.id * 2.0);
     state.ambientHornTimer = 6.5;
     state.warningTimer = 0;
     state.crashTimer = 0;
+    state.gameOverHandled = false;
     state.slowTimer = 0;
     state.lastSpawnLane = -1;
     state.sameLaneCount = 0;
@@ -524,9 +597,10 @@
     p.xOffset = 0;
     p.crashed = false;
 
+    healthPill.classList.remove('pulse', 'heal-pulse', 'low');
     updatePlayerBaseX();
     syncPlayerY();
-    updateHUD();
+    updateHUD(true);
   }
 
   function startMission(index, withIntro = true) {
@@ -571,14 +645,18 @@
   }
 
   function completeMission() {
+    if (state.mode !== 'playing' || state.gameOverHandled) return;
+    clearInputsAndTimers();
     const m = currentMission();
     state.mode = 'cutscene';
     state.cutsceneLock = 0.25;
     hud.classList.add('hidden');
     warningBanner.classList.add('hidden');
     setTouchControlsVisible(false);
-    sound.updateEngine(false, 0, false, 0);
-    sound.playMissionComplete();
+    try {
+      sound.updateEngine(false, 0, false, 0);
+      sound.playMissionComplete();
+    } catch (_) {}
 
     // Update save progress & records
     save.completed[m.id] = true;
@@ -663,24 +741,52 @@
   }
 
   function startCrashSequence() {
+    if (state.gameOverHandled || state.mode === 'crashing' || state.mode === 'gameover') return;
+    clearInputsAndTimers();
+    state.health = 0;
     state.mode = 'crashing';
-    state.crashTimer = 0.92;
+    state.crashTimer = 0.78;
     state.player.crashed = true;
     state.shake = 16;
     warningBanner.classList.add('hidden');
     setTouchControlsVisible(false);
-    sound.updateEngine(false, 0, false, 0);
-    sound.playGameOver();
+    updateHUD(true);
+    showCallout('CRASHED!', 'damage');
+    try {
+      sound.updateEngine(false, 0, false, 0);
+      sound.playGameOver();
+    } catch (_) {}
     spawnSparks(state.player.x + 12, state.player.y - 16, 22);
     spawnDust(state.player.x, state.player.y, 12, '#6f6254', 180);
+
+    // Guarantee Game Over always appears even if a mobile tab suspends rAF mid-crash
+    crashTimeoutId = setTimeout(() => {
+      crashTimeoutId = null;
+      if (state.mode === 'crashing' && !state.gameOverHandled) {
+        triggerGameOver();
+      }
+    }, 950);
   }
 
   function triggerGameOver() {
+    if (state.gameOverHandled) return;
+    state.gameOverHandled = true;
+    if (crashTimeoutId !== null) {
+      clearTimeout(crashTimeoutId);
+      crashTimeoutId = null;
+    }
+    clearInputsAndTimers();
+    state.health = 0;
     state.mode = 'gameover';
-    state.gameoverLock = 0.45;
+    state.gameoverLock = 0.4;
+    try {
+      sound.updateEngine(false, 0, false, 0);
+    } catch (_) {}
 
+    const m = currentMission();
     const finalSc = Math.floor(state.score);
     const finalDi = Math.floor(state.distance);
+    const pct = Math.min(100, Math.round((state.distance / Math.max(1, m.targetDist)) * 100));
     let isNewBest = false;
     if (finalSc > save.bestScore) {
       save.bestScore = finalSc;
@@ -690,14 +796,19 @@
     if (state.nearMisses > save.bestNear) save.bestNear = state.nearMisses;
     persistSave();
     updateMenuUI();
+    updateHUD(true);
 
     crashReason.textContent = state.lastCrashLabel;
     finalScore.textContent = finalSc.toLocaleString();
     finalDist.textContent = `${finalDi}m`;
     finalBest.textContent = save.bestScore.toLocaleString();
     finalNear.textContent = state.nearMisses;
+    if (finalMissionLabel) finalMissionLabel.textContent = `${m.badge}: ${finalDi} / ${m.targetDist}m`;
+    if (finalMissionPct) finalMissionPct.textContent = `${pct}%`;
+    if (finalMissionFill) finalMissionFill.style.width = `${pct}%`;
     newBestBadge.classList.toggle('hidden', !isNewBest);
 
+    hideAllOverlays();
     gameoverOverlay.classList.remove('hidden');
   }
 
@@ -908,7 +1019,7 @@
         spawnSparks(state.player.x - 8, state.player.y - 4, 2);
         spawnDust(state.player.x - 24, state.player.y, 2, '#5c5248', 110);
       }
-      if (state.crashTimer <= 0) {
+      if (state.crashTimer <= 0 && !state.gameOverHandled) {
         triggerGameOver();
       }
       return;
@@ -916,14 +1027,25 @@
 
     if (state.mode !== 'playing') return;
 
+    // Brief heavy-impact hit-stop micro-pause (never stops rAF!)
+    if (state.hitStopTimer > 0) {
+      state.hitStopTimer = Math.max(0, state.hitStopTimer - dt);
+      return;
+    }
+
     const layout = renderer.getLayout();
     const p = state.player;
     const m = currentMission();
 
-    // Progressive speed system: ramps smoothly with BOTH distance and score up to mission max cap
-    const progressFactor = clamp(state.distance / m.targetDist, 0, 1);
-    const scoreBoost = Math.min(55, state.score * 0.018);
-    state.baseSpeed = clamp(m.startSpeed + progressFactor * (m.maxSpeed - m.startSpeed) * 0.85 + scoreBoost, m.startSpeed, m.maxSpeed);
+    // Progressive speed system: ramps continuously with distance, elapsed time, AND score
+    state.missionTime += dt;
+    const distProgress = clamp(state.distance / m.targetDist, 0, 1);
+    const timeProgress = clamp(state.missionTime / 32, 0, 1);
+    const scoreProgress = clamp(state.score / (m.targetDist * 4.2), 0, 1);
+    const progressFactor = clamp(distProgress * 0.52 + timeProgress * 0.24 + scoreProgress * 0.24, 0, 1);
+    state.speedProgress = progressFactor;
+    const speedCurve = Math.pow(progressFactor, 0.85);
+    state.baseSpeed = clamp(m.startSpeed + speedCurve * (m.maxSpeed - m.startSpeed), m.startSpeed, m.maxSpeed);
 
     const throttle = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
     p.xOffset += (throttle - p.xOffset) * Math.min(1, dt * 6.5);
@@ -932,9 +1054,9 @@
     const waterSlow = state.slowTimer > 0 ? 0.72 : 1;
     if (state.slowTimer > 0) state.slowTimer = Math.max(0, state.slowTimer - dt);
 
-    const speedMod = (throttle > 0 ? 1.16 : throttle < 0 ? 0.76 : 1) * waterSlow;
+    const speedMod = (throttle > 0 ? 1.18 : throttle < 0 ? 0.74 : 1) * waterSlow;
     const targetSpeed = Math.min(m.maxSpeed + 45, state.baseSpeed * speedMod);
-    state.speedPx += (targetSpeed - state.speedPx) * Math.min(1, dt * 5.2);
+    state.speedPx += (targetSpeed - state.speedPx) * Math.min(1, dt * 5.6);
 
     const dx = state.speedPx * dt;
     state.scroll += dx;
@@ -1015,14 +1137,14 @@
       state.spawnTimer -= dt;
       if (state.spawnTimer <= 0) {
         spawnObstacle();
-        const gap = m.spawnMax - progressFactor * (m.spawnMax - m.spawnMin);
-        state.spawnTimer = Math.max(0.68, gap * (0.86 + Math.random() * 0.28));
+        const gap = m.spawnMax - state.speedProgress * (m.spawnMax - m.spawnMin);
+        state.spawnTimer = Math.max(0.58, gap * (0.85 + Math.random() * 0.28));
       }
 
       state.surpriseTimer -= dt;
       if (state.surpriseTimer <= 0 && remaining > 95) {
         triggerSurpriseEvent();
-        state.surpriseTimer = Math.max(11.5, 17.5 - m.id * 2.0) + Math.random() * 4.5;
+        state.surpriseTimer = Math.max(11.0, 17.0 - m.id * 2.0) + Math.random() * 4.5;
       }
     }
 
@@ -1033,9 +1155,10 @@
     }
 
     const playerHalfW = 28 * p.scale;
+    const trafficRamp = 1 + state.speedProgress * 0.55;
     for (let i = state.obstacles.length - 1; i >= 0; i--) {
       const obs = state.obstacles[i];
-      obs.x -= (state.speedPx + obs.extraSpeed) * dt;
+      obs.x -= (state.speedPx + obs.extraSpeed * trafficRamp) * dt;
       obs.y = layout.laneYs[obs.lane];
 
       if (['auto', 'bus', 'truck'].includes(obs.type) && Math.random() < 0.14) {
@@ -1086,11 +1209,17 @@
 
       if (Math.abs(p.laneBlend - pk.lane) < 0.5 && Math.abs(pk.x - p.x) < 42 && p.z < 75) {
         const heal = Math.min(20, state.maxHealth - state.health);
-        state.health = Math.min(state.maxHealth, state.health + 20);
+        state.health = clamp(state.health + 20, 0, state.maxHealth);
         state.bonusScore += 80;
-        sound.playPickup();
+        try { sound.playPickup(); } catch (_) {}
         spawnSparks(pk.x, pk.y - 24, 10, '#9be8b0');
         addFloatingText(pk.x, pk.y - 54, heal > 0 ? `+${Math.round(heal)} HP CHAI!` : '+80 CHAI!', '#9ef0b6', 20);
+        if (heal > 0) {
+          healthPill.classList.remove('heal-pulse');
+          void healthPill.offsetWidth;
+          healthPill.classList.add('heal-pulse');
+        }
+        updateHUD(true);
         state.pickups.splice(i, 1);
         continue;
       }
@@ -1101,13 +1230,18 @@
   }
 
   function applyHit(obs) {
-    state.health = Math.max(0, state.health - obs.damage);
+    if (state.mode !== 'playing' || state.gameOverHandled) return;
+    state.health = clamp(state.health - obs.damage, 0, state.maxHealth);
     state.lastCrashLabel = obs.label.toUpperCase();
+    const isHeavy = obs.type === 'bus' || obs.type === 'truck' || obs.type === 'car';
     state.shake = obs.type === 'bus' || obs.type === 'truck' ? 15 : obs.type === 'waterlog' ? 6 : 9;
     state.damageFlash = 1.0;
     state.hitFlash = 0.85;
     state.player.invuln = 1.35;
     state.player.suspension = 1.0;
+    if (isHeavy && state.health > 0) {
+      state.hitStopTimer = 0.04;
+    }
 
     if (obs.type === 'waterlog') {
       state.slowTimer = 1.1;
@@ -1119,13 +1253,13 @@
       spawnDust(state.player.x, state.player.y, 10, '#9c8364', 150);
     }
 
-    sound.playHit(obs.type);
+    try { sound.playHit(obs.type); } catch (_) {}
     addFloatingText(state.player.x, state.player.y - 78, `-${obs.damage} HP`, '#ff8a75', 24);
 
     healthPill.classList.remove('pulse');
     void healthPill.offsetWidth;
     healthPill.classList.add('pulse');
-    updateHUD();
+    updateHUD(true);
 
     if (state.health <= 0) {
       startCrashSequence();
@@ -1135,16 +1269,25 @@
   // ==================== LOOP ====================
   let lastTs = performance.now();
   function frame(ts) {
-    const dt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
-    lastTs = ts;
-
-    update(dt);
-    if (state.mode === 'cutscene') {
-      cutscenes.render(renderer.width, renderer.height);
-    } else {
-      renderer.render(state);
-    }
     requestAnimationFrame(frame);
+    const now = typeof ts === 'number' && Number.isFinite(ts) ? ts : performance.now();
+    const dt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
+    lastTs = now;
+
+    try {
+      update(dt);
+      if (state.mode === 'cutscene') {
+        cutscenes.render(renderer.width, renderer.height);
+      } else {
+        renderer.render(state);
+      }
+    } catch (err) {
+      // Never allow an unexpected frame exception to freeze the loop
+      console.error('Frame error:', err);
+      if (state.health <= 0 && !state.gameOverHandled) {
+        triggerGameOver();
+      }
+    }
   }
 
   // ==================== INPUT HANDLERS ====================
@@ -1251,10 +1394,11 @@
 
   // Mobile Touch Controls
   function bindTouchButton(el, onDown, onUp) {
+    if (!el) return;
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      sound.unlock();
+      try { sound.unlock(); } catch (_) {}
       el.classList.add('active');
       onDown();
     });
@@ -1271,6 +1415,7 @@
   bindTouchButton(touchUp, () => switchLane(0));
   bindTouchButton(touchDown, () => switchLane(1));
   bindTouchButton(touchBrake, () => { keys.left = true; }, () => { keys.left = false; });
+  bindTouchButton(touchGas, () => { keys.right = true; }, () => { keys.right = false; });
   bindTouchButton(touchJump, () => requestJump(), () => releaseJump());
 
   let swipeStartY = null;
