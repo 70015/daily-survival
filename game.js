@@ -1,31 +1,160 @@
 /**
  * Daily Survival — Survive in India
- * Core game loop, physics, fair obstacle spawning, collision detection,
- * score/distance/health tracking, localStorage best records, and PC/mobile inputs.
+ * Upgraded game engine with:
+ *   - 3 progressive missions with story cutscenes, unlocking & rewards
+ *   - Progressive speed scaling with distance + score and playable speed cap
+ *   - 12 obstacle/vehicle types + fair lane guarantees + surprise events
+ *   - Near-miss bonuses, crash slide animation, recovery feedback
+ *   - Full PC keyboard + mobile multi-touch / swipe controls
  */
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'daily_survival_best_v1';
+  const STORAGE_KEY = 'daily_survival_save_v2';
 
-  // DOM References
+  // ==================== MISSIONS CONFIG ====================
+  const MISSIONS = [
+    {
+      id: 0,
+      badge: 'M1',
+      title: 'Home to Office',
+      route: 'HOME → OFFICE',
+      goalLabel: 'OFFICE GATE',
+      targetDist: 450,
+      theme: 'morning',
+      startSpeed: 285,     // Comfortable morning start (~38 km/h)
+      maxSpeed: 540,       // Playable Mission 1 cap (~73 km/h)
+      trafficSpeedMult: 1.0,
+      spawnMin: 1.25,
+      spawnMax: 2.05,
+      reward: 300,
+      introScene: 'intro_m1',
+      completeScene: 'complete_m1',
+      briefing: 'Navigate morning traffic, potholes, autos, cows & buses to reach Bharat Tech Park.',
+      pool: [
+        ['pothole', 0.24],
+        ['barricade', 0.14],
+        ['cow', 0.15],
+        ['bike', 0.14],
+        ['car', 0.12],
+        ['auto', 0.13],
+        ['bus', 0.08],
+      ],
+      surpriseEvents: ['cow_crossing', 'jam'],
+    },
+    {
+      id: 1,
+      badge: 'M2',
+      title: 'Office to Home',
+      route: 'OFFICE → HOME',
+      goalLabel: 'SWEET HOME',
+      targetDist: 650,
+      theme: 'sunset',
+      startSpeed: 330,     // Brisk evening rush start (~45 km/h)
+      maxSpeed: 605,       // Harder Mission 2 cap (~82 km/h)
+      trafficSpeedMult: 1.15,
+      spawnMin: 0.96,
+      spawnMax: 1.65,
+      reward: 500,
+      introScene: 'intro_m2',
+      completeScene: 'complete_m2',
+      briefing: 'Evening rush hits hard with trucks, stray dogs, waterlogging, construction & traffic jams.',
+      pool: [
+        ['pothole', 0.11],
+        ['broken', 0.10],
+        ['waterlog', 0.11],
+        ['construction', 0.09],
+        ['barricade', 0.07],
+        ['cow', 0.08],
+        ['dog', 0.09],
+        ['bike', 0.09],
+        ['car', 0.08],
+        ['auto', 0.07],
+        ['truck', 0.06],
+        ['bus', 0.05],
+      ],
+      surpriseEvents: ['jam', 'waterlog', 'dog_dash', 'construction'],
+    },
+    {
+      id: 2,
+      badge: 'M3',
+      title: 'Emergency Journey',
+      route: 'HOME → HOSPITAL',
+      goalLabel: 'CITY HOSPITAL',
+      targetDist: 850,
+      theme: 'dusk',
+      startSpeed: 375,     // Urgent dusk dash (~51 km/h)
+      maxSpeed: 670,       // Maximum playable cap (~90 km/h)
+      trafficSpeedMult: 1.28,
+      spawnMin: 0.78,
+      spawnMax: 1.38,
+      reward: 800,
+      introScene: 'intro_m3',
+      completeScene: 'complete_m3',
+      briefing: 'Dusk settles in. Fast oncoming trucks, dogs, roadblocks & surprise jams on the way to City Hospital!',
+      pool: [
+        ['pothole', 0.08],
+        ['broken', 0.10],
+        ['waterlog', 0.10],
+        ['construction', 0.10],
+        ['cow', 0.08],
+        ['dog', 0.11],
+        ['bike', 0.10],
+        ['car', 0.08],
+        ['auto', 0.07],
+        ['truck', 0.09],
+        ['bus', 0.09],
+      ],
+      surpriseEvents: ['jam', 'dog_dash', 'construction', 'waterlog', 'cow_crossing'],
+    },
+  ];
+
+  // ==================== OBSTACLE DEFINITIONS ====================
+  const OBSTACLE_DEFS = {
+    pothole:      { w: 76,  hitW: 54,  jumpClearZ: 28,  damage: 16, score: 30, extraSpeed: 0,   groundHazard: true,  label: 'Swallowed by a pothole!' },
+    broken:       { w: 112, hitW: 84,  jumpClearZ: 34,  damage: 20, score: 45, extraSpeed: 0,   groundHazard: true,  label: 'Wrecked on broken road!' },
+    waterlog:     { w: 126, hitW: 96,  jumpClearZ: 24,  damage: 14, score: 40, extraSpeed: 0,   groundHazard: true,  label: 'Skidded in waterlogging!' },
+    construction: { w: 114, hitW: 86,  jumpClearZ: 44,  damage: 24, score: 55, extraSpeed: 0,   groundHazard: true,  label: 'Hit road construction!' },
+    barricade:    { w: 62,  hitW: 40,  jumpClearZ: 44,  damage: 22, score: 40, extraSpeed: 0,   groundHazard: true,  label: 'Clipped a road barricade!' },
+    cow:          { w: 84,  hitW: 56,  jumpClearZ: 54,  damage: 24, score: 60, extraSpeed: 18,  groundHazard: true,  label: 'Stray cow crossing!' },
+    dog:          { w: 56,  hitW: 38,  jumpClearZ: 36,  damage: 18, score: 55, extraSpeed: 85,  groundHazard: true,  label: 'Stray dog darted out!' },
+    bike:         { w: 72,  hitW: 52,  jumpClearZ: 999, damage: 24, score: 65, extraSpeed: 135, groundHazard: false, label: 'Clipped oncoming bike!' },
+    car:          { w: 132, hitW: 112, jumpClearZ: 999, damage: 30, score: 75, extraSpeed: 145, groundHazard: false, label: 'Crashed into a car!' },
+    auto:         { w: 96,  hitW: 78,  jumpClearZ: 999, damage: 28, score: 65, extraSpeed: 110, groundHazard: false, label: 'Collided with an auto!' },
+    truck:        { w: 238, hitW: 210, jumpClearZ: 999, damage: 38, score: 100,extraSpeed: 130, groundHazard: false, label: 'Hit a highway truck!' },
+    bus:          { w: 248, hitW: 218, jumpClearZ: 999, damage: 36, score: 95, extraSpeed: 145, groundHazard: false, label: 'Head-on with a city bus!' },
+  };
+
+  // ==================== DOM REFERENCES ====================
   const canvas = document.getElementById('gameCanvas');
   const hud = document.getElementById('hud');
   const healthPill = document.getElementById('healthPill');
   const healthFill = document.getElementById('healthFill');
   const healthValue = document.getElementById('healthValue');
   const speedValue = document.getElementById('speedValue');
+  const missionBadge = document.getElementById('missionBadge');
+  const missionRoute = document.getElementById('missionRoute');
+  const missionProgressFill = document.getElementById('missionProgressFill');
   const scoreValue = document.getElementById('scoreValue');
   const distanceValue = document.getElementById('distanceValue');
+  const warningBanner = document.getElementById('warningBanner');
+  const warningText = document.getElementById('warningText');
   const calloutLayer = document.getElementById('calloutLayer');
+
+  const cutsceneOverlay = document.getElementById('cutsceneOverlay');
+  const btnSkipCutscene = document.getElementById('btnSkipCutscene');
 
   const menuOverlay = document.getElementById('menuOverlay');
   const menuBestScore = document.getElementById('menuBestScore');
   const menuBestDist = document.getElementById('menuBestDist');
+  const menuBestNear = document.getElementById('menuBestNear');
   const btnStart = document.getElementById('btnStart');
+  const btnStartLabel = document.getElementById('btnStartLabel');
   const btnMenuSound = document.getElementById('btnMenuSound');
+  const missionCards = Array.from(document.querySelectorAll('.mission-card'));
 
   const pauseOverlay = document.getElementById('pauseOverlay');
+  const pauseMissionLabel = document.getElementById('pauseMissionLabel');
   const pauseScore = document.getElementById('pauseScore');
   const pauseDist = document.getElementById('pauseDist');
   const pauseHealth = document.getElementById('pauseHealth');
@@ -33,13 +162,28 @@
   const btnPauseRestart = document.getElementById('btnPauseRestart');
   const btnPauseMenu = document.getElementById('btnPauseMenu');
 
+  const completeOverlay = document.getElementById('completeOverlay');
+  const completeKicker = document.getElementById('completeKicker');
+  const completeTitle = document.getElementById('completeTitle');
+  const completeRewardBadge = document.getElementById('completeRewardBadge');
+  const completeScore = document.getElementById('completeScore');
+  const completeHealthBonus = document.getElementById('completeHealthBonus');
+  const completeNear = document.getElementById('completeNear');
+  const completeDodged = document.getElementById('completeDodged');
+  const briefingLabel = document.getElementById('briefingLabel');
+  const briefingTitle = document.getElementById('briefingTitle');
+  const briefingDesc = document.getElementById('briefingDesc');
+  const btnNextMission = document.getElementById('btnNextMission');
+  const btnCompleteReplay = document.getElementById('btnCompleteReplay');
+  const btnCompleteMenu = document.getElementById('btnCompleteMenu');
+
   const gameoverOverlay = document.getElementById('gameoverOverlay');
   const crashReason = document.getElementById('crashReason');
   const newBestBadge = document.getElementById('newBestBadge');
   const finalScore = document.getElementById('finalScore');
   const finalDist = document.getElementById('finalDist');
   const finalBest = document.getElementById('finalBest');
-  const finalDodged = document.getElementById('finalDodged');
+  const finalNear = document.getElementById('finalNear');
   const btnRestart = document.getElementById('btnRestart');
   const btnGameoverMenu = document.getElementById('btnGameoverMenu');
 
@@ -56,130 +200,94 @@
 
   const sound = new SoundEngine();
   const renderer = new StreetRenderer(canvas);
+  const cutscenes = new CutscenePlayer(canvas, sound);
 
   const isTouchCapable = ('ontouchstart' in window) || navigator.maxTouchPoints > 0 || window.matchMedia('(pointer: coarse)').matches;
 
-  // Obstacle templates
-  const OBSTACLE_DEFS = {
-    pothole: {
-      w: 76,
-      hitW: 54,
-      jumpClearZ: 28,
-      damage: 18,
-      score: 30,
-      extraSpeed: 0,
-      groundHazard: true,
-      label: 'Swallowed by a pothole!',
-    },
-    broken: {
-      w: 112,
-      hitW: 84,
-      jumpClearZ: 34,
-      damage: 22,
-      score: 45,
-      extraSpeed: 0,
-      groundHazard: true,
-      label: 'Wrecked on broken road!',
-    },
-    barricade: {
-      w: 62,
-      hitW: 40,
-      jumpClearZ: 44,
-      damage: 24,
-      score: 40,
-      extraSpeed: 0,
-      groundHazard: true,
-      label: 'Clipped a road barricade!',
-    },
-    cow: {
-      w: 84,
-      hitW: 56,
-      jumpClearZ: 54,
-      damage: 26,
-      score: 60,
-      extraSpeed: 18,
-      groundHazard: true,
-      label: 'Stray cow crossing!',
-    },
-    auto: {
-      w: 96,
-      hitW: 78,
-      jumpClearZ: 999, // Tall vehicle: switch lanes!
-      damage: 30,
-      score: 65,
-      extraSpeed: 115,
-      groundHazard: false,
-      label: 'Collided with an auto-rickshaw!',
-    },
-    bus: {
-      w: 248,
-      hitW: 218,
-      jumpClearZ: 999, // Tall vehicle: switch lanes!
-      damage: 35,
-      score: 90,
-      extraSpeed: 155,
-      groundHazard: false,
-      label: 'Head-on with a city bus!',
-    },
-  };
+  // ==================== PERSISTENT SAVE ====================
+  let save = loadSave();
 
-  // Persistent high score
-  let best = loadBest();
-
-  function loadBest() {
+  function loadSave() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw);
+        const p = JSON.parse(raw);
         return {
-          score: Number(parsed.score) || 0,
-          dist: Number(parsed.dist) || 0,
+          unlocked: Math.max(1, Math.min(3, Number(p.unlocked) || 1)),
+          completed: Array.isArray(p.completed) ? p.completed : [false, false, false],
+          bestScore: Number(p.bestScore) || 0,
+          bestDist: Number(p.bestDist) || 0,
+          bestNear: Number(p.bestNear) || 0,
+        };
+      }
+      // Migrate old v1 best score if present
+      const legacy = localStorage.getItem('daily_survival_best_v1');
+      if (legacy) {
+        const l = JSON.parse(legacy);
+        return {
+          unlocked: 1,
+          completed: [false, false, false],
+          bestScore: Number(l.score) || 0,
+          bestDist: Number(l.dist) || 0,
+          bestNear: 0,
         };
       }
     } catch (_) {}
-    return { score: 0, dist: 0 };
+    return {
+      unlocked: 1,
+      completed: [false, false, false],
+      bestScore: 0,
+      bestDist: 0,
+      bestNear: 0,
+    };
   }
 
-  function saveBest() {
+  function persistSave() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(best));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(save));
     } catch (_) {}
   }
 
-  // Input state
-  const keys = {
-    left: false,
-    right: false,
-    jumpHeld: false,
-  };
+  // ==================== STATE ====================
+  const keys = { left: false, right: false, jumpHeld: false };
 
-  // Game state
   const state = {
-    mode: 'menu', // 'menu' | 'playing' | 'paused' | 'gameover'
+    mode: 'menu', // 'menu' | 'cutscene' | 'playing' | 'paused' | 'crashing' | 'complete' | 'gameover'
+    missionIndex: 0,
+    theme: 'morning',
+    goalArchX: null,
+    goalLabel: 'OFFICE GATE',
     time: 0,
     scroll: 0,
-    baseSpeed: 310, // px/s
-    speedPx: 290,
-    distance: 0, // meters
+    baseSpeed: 285,
+    speedPx: 285,
+    distance: 0,
     score: 0,
     bonusScore: 0,
     health: 100,
     maxHealth: 100,
     dodged: 0,
+    nearMisses: 0,
     shake: 0,
     damageFlash: 0,
     hitFlash: 0,
     spawnTimer: 1.0,
     pickupTimer: 11.0,
+    surpriseTimer: 13.0,
+    ambientHornTimer: 7.5,
+    warningTimer: 0,
+    crashTimer: 0,
     lastSpawnLane: -1,
     sameLaneCount: 0,
     gameoverLock: 0,
+    cutsceneLock: 0,
     lastCrashLabel: 'HIT AN OBSTACLE',
     firstHintShown: false,
+    slowTimer: 0,
     player: {
       x: 220,
       y: 0,
-      lane: 1, // 0 = upper, 1 = lower
+      lane: 1,
       laneBlend: 1,
       z: 0,
       vz: 0,
@@ -192,7 +300,8 @@
       wheelAngle: 0,
       scale: 1.03,
       invuln: 0,
-      xOffset: 0, // -1..1 horizontal nudge
+      xOffset: 0,
+      crashed: false,
     },
     obstacles: [],
     pickups: [],
@@ -200,17 +309,22 @@
     floatingTexts: [],
   };
 
-  // Physics constants
   const GRAVITY = 1980;
   const JUMP_VEL = 815;
-  const MAX_SPEED_PX = 620;
+  const PIXELS_PER_METER = 26.3;
 
-  // Viewport resize
+  function currentMission() {
+    return MISSIONS[state.missionIndex] || MISSIONS[0];
+  }
+
+  function clamp(v, min, max) {
+    return v < min ? min : v > max ? max : v;
+  }
+
+  // ==================== VIEWPORT ====================
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    renderer.resize(w, h, dpr);
+    renderer.resize(window.innerWidth, window.innerHeight, dpr);
     updatePlayerBaseX();
     syncPlayerY();
     updateRotateTip();
@@ -226,24 +340,15 @@
 
   function syncPlayerY() {
     const layout = renderer.getLayout();
-    const y0 = layout.laneYs[0];
-    const y1 = layout.laneYs[1];
-    state.player.y = y0 + (y1 - y0) * state.player.laneBlend;
+    state.player.y = layout.laneYs[0] + (layout.laneYs[1] - layout.laneYs[0]) * state.player.laneBlend;
     state.player.scale = layout.laneScales[0] + (layout.laneScales[1] - layout.laneScales[0]) * state.player.laneBlend;
   }
 
   function updateRotateTip() {
-    if (isTouchCapable && window.innerHeight > window.innerWidth && state.mode === 'menu') {
-      rotateTip.classList.add('visible');
-    } else {
-      rotateTip.classList.remove('visible');
-    }
+    rotateTip.classList.toggle('visible', isTouchCapable && window.innerHeight > window.innerWidth && state.mode === 'menu');
   }
 
-  function clamp(v, min, max) {
-    return v < min ? min : v > max ? max : v;
-  }
-
+  // ==================== FEEDBACK & FX ====================
   function showCallout(text, kind = '') {
     const el = document.createElement('div');
     el.className = `callout-badge ${kind}`;
@@ -252,17 +357,15 @@
     setTimeout(() => el.remove(), 1000);
   }
 
+  function showWarning(text, duration = 2.0) {
+    warningText.textContent = text;
+    warningBanner.classList.remove('hidden');
+    state.warningTimer = duration;
+    sound.playWarning();
+  }
+
   function addFloatingText(x, y, text, color = '#ffe59c', size = 20) {
-    state.floatingTexts.push({
-      x,
-      y,
-      text,
-      color,
-      size,
-      life: 0.9,
-      maxLife: 0.9,
-      vy: -56,
-    });
+    state.floatingTexts.push({ x, y, text, color, size, life: 0.9, maxLife: 0.9, vy: -56 });
   }
 
   function spawnDust(x, y, count = 4, color = '#b59d7a', speed = 90) {
@@ -282,13 +385,29 @@
     }
   }
 
+  function spawnSplash(x, y, count = 16) {
+    for (let i = 0; i < count; i++) {
+      state.particles.push({
+        x: x + (Math.random() - 0.5) * 30,
+        y: y + (Math.random() - 0.5) * 8,
+        vx: (Math.random() - 0.65) * 200,
+        vy: -(90 + Math.random() * 165),
+        size: 2.5 + Math.random() * 3.5,
+        color: i % 2 === 0 ? '#a8d0e6' : '#d8ecf5',
+        alpha: 0.85,
+        life: 0.35 + Math.random() * 0.25,
+        maxLife: 0.6,
+        grow: false,
+      });
+    }
+  }
+
   function spawnSparks(x, y, count = 14, color = '#ffca62') {
     for (let i = 0; i < count; i++) {
       const angle = Math.random() * Math.PI * 2;
       const spd = 80 + Math.random() * 210;
       state.particles.push({
-        x,
-        y,
+        x, y,
         vx: Math.cos(angle) * spd - 40,
         vy: Math.sin(angle) * spd - 60,
         size: 2 + Math.random() * 3.2,
@@ -301,18 +420,35 @@
     }
   }
 
-  // UI Sync
+  // ==================== UI SYNC ====================
   function updateSoundUI() {
     btnMute.classList.toggle('muted', sound.muted);
     btnMenuSound.textContent = sound.muted ? 'SOUND: OFF' : 'SOUND: ON';
   }
 
-  function updateBestUI() {
-    menuBestScore.textContent = best.score.toLocaleString();
-    menuBestDist.textContent = `${best.dist}m`;
+  function updateMenuUI() {
+    menuBestScore.textContent = save.bestScore.toLocaleString();
+    menuBestDist.textContent = `${save.bestDist}m`;
+    menuBestNear.textContent = save.bestNear;
+
+    missionCards.forEach((card, idx) => {
+      const unlocked = idx < save.unlocked;
+      card.disabled = !unlocked;
+      card.classList.toggle('locked', !unlocked);
+      card.classList.toggle('selected', idx === state.missionIndex);
+      const st = document.getElementById(`mState${idx}`);
+      if (st) {
+        if (!unlocked) st.textContent = 'LOCKED';
+        else if (save.completed[idx]) st.textContent = 'CLEARED ✓';
+        else st.textContent = 'READY';
+      }
+    });
+
+    btnStartLabel.textContent = `PLAY MISSION ${state.missionIndex + 1}`;
   }
 
   function updateHUD() {
+    const m = currentMission();
     const hp = Math.max(0, Math.round(state.health));
     healthValue.textContent = hp;
     healthFill.style.width = `${hp}%`;
@@ -321,32 +457,50 @@
 
     const kmh = Math.round(state.speedPx * 0.135);
     speedValue.textContent = kmh;
+    missionBadge.textContent = m.badge;
+    missionRoute.textContent = m.route;
+    missionProgressFill.style.width = `${Math.min(100, (state.distance / m.targetDist) * 100)}%`;
     scoreValue.textContent = Math.floor(state.score).toLocaleString();
     distanceValue.textContent = `${Math.floor(state.distance)}m`;
   }
 
   function setTouchControlsVisible(show) {
-    if (show && isTouchCapable) {
-      touchControls.classList.remove('hidden');
-    } else {
-      touchControls.classList.add('hidden');
-    }
+    touchControls.classList.toggle('hidden', !(show && isTouchCapable));
   }
 
-  // Game Transitions
+  function hideAllOverlays() {
+    menuOverlay.classList.add('hidden');
+    pauseOverlay.classList.add('hidden');
+    completeOverlay.classList.add('hidden');
+    gameoverOverlay.classList.add('hidden');
+    cutsceneOverlay.classList.add('hidden');
+    warningBanner.classList.add('hidden');
+  }
+
+  // ==================== MISSION FLOW ====================
   function resetRun() {
-    state.baseSpeed = 320;
-    state.speedPx = 320;
+    const m = currentMission();
+    state.theme = m.theme;
+    state.goalLabel = m.goalLabel;
+    state.goalArchX = null;
+    state.baseSpeed = m.startSpeed;
+    state.speedPx = m.startSpeed;
     state.distance = 0;
     state.score = 0;
     state.bonusScore = 0;
     state.health = 100;
     state.dodged = 0;
+    state.nearMisses = 0;
     state.shake = 0;
     state.damageFlash = 0;
     state.hitFlash = 0;
     state.spawnTimer = 1.1;
     state.pickupTimer = 12.0;
+    state.surpriseTimer = Math.max(9.5, 14.5 - m.id * 2.0);
+    state.ambientHornTimer = 6.5;
+    state.warningTimer = 0;
+    state.crashTimer = 0;
+    state.slowTimer = 0;
     state.lastSpawnLane = -1;
     state.sameLaneCount = 0;
     state.obstacles = [];
@@ -368,36 +522,120 @@
     p.suspension = 0;
     p.invuln = 0;
     p.xOffset = 0;
+    p.crashed = false;
 
     updatePlayerBaseX();
     syncPlayerY();
     updateHUD();
   }
 
-  function startGame() {
+  function startMission(index, withIntro = true) {
     sound.unlock();
+    state.missionIndex = clamp(index, 0, MISSIONS.length - 1);
+    const m = currentMission();
     resetRun();
+    hideAllOverlays();
+    updateMenuUI();
+
+    if (withIntro && m.introScene) {
+      state.mode = 'cutscene';
+      state.cutsceneLock = 0.25;
+      hud.classList.add('hidden');
+      setTouchControlsVisible(false);
+      cutsceneOverlay.classList.remove('hidden');
+      sound.updateEngine(false, 0, false, 0);
+      cutscenes.start(m.introScene, () => beginActiveRide());
+    } else {
+      beginActiveRide();
+    }
+  }
+
+  function beginActiveRide() {
+    hideAllOverlays();
     state.mode = 'playing';
-    menuOverlay.classList.add('hidden');
-    pauseOverlay.classList.add('hidden');
-    gameoverOverlay.classList.add('hidden');
     hud.classList.remove('hidden');
     setTouchControlsVisible(true);
     updateRotateTip();
+    lastTs = performance.now();
 
-    if (!state.firstHintShown) {
+    const m = currentMission();
+    showCallout(`${m.badge}: ${m.title.toUpperCase()}!`);
+    if (!state.firstHintShown && m.id === 0) {
       state.firstHintShown = true;
-      showCallout(isTouchCapable ? 'Switch Lanes & Jump!' : '↑↓ Lanes  •  Space Jump');
+      setTimeout(() => {
+        if (state.mode === 'playing') {
+          showCallout(isTouchCapable ? 'Swipe / ▲▼ Lanes • Tap JUMP' : '↑↓ Lanes  •  Space Jump');
+        }
+      }, 1100);
     }
+  }
+
+  function completeMission() {
+    const m = currentMission();
+    state.mode = 'cutscene';
+    state.cutsceneLock = 0.25;
+    hud.classList.add('hidden');
+    warningBanner.classList.add('hidden');
+    setTouchControlsVisible(false);
+    sound.updateEngine(false, 0, false, 0);
+    sound.playMissionComplete();
+
+    // Update save progress & records
+    save.completed[m.id] = true;
+    if (m.id + 1 < MISSIONS.length) {
+      save.unlocked = Math.max(save.unlocked, m.id + 2);
+    }
+    const healthBonus = Math.round(state.health) * 3;
+    const totalScore = Math.floor(state.score) + m.reward + healthBonus;
+    if (totalScore > save.bestScore) save.bestScore = totalScore;
+    if (Math.floor(state.distance) > save.bestDist) save.bestDist = Math.floor(state.distance);
+    if (state.nearMisses > save.bestNear) save.bestNear = state.nearMisses;
+    persistSave();
+
+    cutsceneOverlay.classList.remove('hidden');
+    cutscenes.start(m.completeScene, () => showCompleteModal(m, totalScore, healthBonus));
+  }
+
+  function showCompleteModal(m, totalScore, healthBonus) {
+    hideAllOverlays();
+    state.mode = 'complete';
+
+    completeKicker.textContent = m.route;
+    completeTitle.textContent = m.id === MISSIONS.length - 1 ? 'ALL MISSIONS COMPLETED!' : 'MISSION COMPLETED';
+    completeRewardBadge.textContent = `+${m.reward} REWARD`;
+    completeScore.textContent = totalScore.toLocaleString();
+    completeHealthBonus.textContent = `+${healthBonus}`;
+    completeNear.textContent = state.nearMisses;
+    completeDodged.textContent = state.dodged;
+
+    if (m.id + 1 < MISSIONS.length) {
+      const next = MISSIONS[m.id + 1];
+      briefingLabel.textContent = 'NEXT MISSION UNLOCKED';
+      briefingTitle.textContent = `Mission ${next.id + 1}: ${next.title} (${next.targetDist}m)`;
+      briefingDesc.textContent = next.briefing;
+      btnNextMission.textContent = `START MISSION ${next.id + 1}`;
+      btnNextMission.classList.remove('hidden');
+    } else {
+      briefingLabel.textContent = 'INDIAN ROAD CHAMPION';
+      briefingTitle.textContent = 'You conquered every journey!';
+      briefingDesc.textContent = 'Replay any mission anytime to chase a higher score and near-miss record.';
+      btnNextMission.classList.add('hidden');
+    }
+
+    completeOverlay.classList.remove('hidden');
+    updateMenuUI();
   }
 
   function pauseGame() {
     if (state.mode !== 'playing') return;
+    const m = currentMission();
     state.mode = 'paused';
+    pauseMissionLabel.textContent = `MISSION ${m.id + 1} • ${m.route}`;
     pauseScore.textContent = Math.floor(state.score).toLocaleString();
     pauseDist.textContent = `${Math.floor(state.distance)}m`;
     pauseHealth.textContent = Math.max(0, Math.round(state.health));
     pauseOverlay.classList.remove('hidden');
+    warningBanner.classList.add('hidden');
     setTouchControlsVisible(false);
     sound.updateEngine(false, 0, false, 0);
   }
@@ -411,49 +649,59 @@
   }
 
   function returnToMenu() {
+    cutscenes.active = false;
     state.mode = 'menu';
+    state.missionIndex = clamp(state.missionIndex, 0, save.unlocked - 1);
     resetRun();
+    hideAllOverlays();
     hud.classList.add('hidden');
-    pauseOverlay.classList.add('hidden');
-    gameoverOverlay.classList.add('hidden');
     menuOverlay.classList.remove('hidden');
     setTouchControlsVisible(false);
     sound.updateEngine(false, 0, false, 0);
-    updateBestUI();
+    updateMenuUI();
     updateRotateTip();
+  }
+
+  function startCrashSequence() {
+    state.mode = 'crashing';
+    state.crashTimer = 0.92;
+    state.player.crashed = true;
+    state.shake = 16;
+    warningBanner.classList.add('hidden');
+    setTouchControlsVisible(false);
+    sound.updateEngine(false, 0, false, 0);
+    sound.playGameOver();
+    spawnSparks(state.player.x + 12, state.player.y - 16, 22);
+    spawnDust(state.player.x, state.player.y, 12, '#6f6254', 180);
   }
 
   function triggerGameOver() {
     state.mode = 'gameover';
     state.gameoverLock = 0.45;
-    sound.updateEngine(false, 0, false, 0);
-    sound.playGameOver();
 
     const finalSc = Math.floor(state.score);
     const finalDi = Math.floor(state.distance);
     let isNewBest = false;
-    if (finalSc > best.score) {
-      best.score = finalSc;
+    if (finalSc > save.bestScore) {
+      save.bestScore = finalSc;
       isNewBest = true;
     }
-    if (finalDi > best.dist) {
-      best.dist = finalDi;
-    }
-    saveBest();
-    updateBestUI();
+    if (finalDi > save.bestDist) save.bestDist = finalDi;
+    if (state.nearMisses > save.bestNear) save.bestNear = state.nearMisses;
+    persistSave();
+    updateMenuUI();
 
     crashReason.textContent = state.lastCrashLabel;
     finalScore.textContent = finalSc.toLocaleString();
     finalDist.textContent = `${finalDi}m`;
-    finalBest.textContent = best.score.toLocaleString();
-    finalDodged.textContent = state.dodged;
+    finalBest.textContent = save.bestScore.toLocaleString();
+    finalNear.textContent = state.nearMisses;
     newBestBadge.classList.toggle('hidden', !isNewBest);
 
-    setTouchControlsVisible(false);
     gameoverOverlay.classList.remove('hidden');
   }
 
-  // Player Actions
+  // ==================== PLAYER ACTIONS ====================
   function switchLane(targetLane) {
     if (state.mode !== 'playing') return;
     const clamped = clamp(targetLane, 0, 1);
@@ -478,87 +726,95 @@
     if (state.mode !== 'playing') return;
     sound.unlock();
     sound.playHorn('bike');
-    // Slight fun touch: startle any nearby cow ahead into bobbing & giving a tiny extra jump cue
     for (const obs of state.obstacles) {
-      if (obs.type === 'cow' && obs.x > state.player.x && obs.x < state.player.x + 340) {
+      if ((obs.type === 'cow' || obs.type === 'dog') && obs.x > state.player.x && obs.x < state.player.x + 360) {
         obs.phase += 2.2;
-        addFloatingText(obs.x, obs.y - 68, 'MOO!', '#fff0cf', 15);
+        addFloatingText(obs.x, obs.y - 62, obs.type === 'dog' ? 'WOOF!' : 'MOO!', '#fff0cf', 15);
       }
     }
   }
 
-  // Obstacle Spawning (guaranteed fair escape lane)
-  function chooseObstacleType() {
-    const dist = state.distance;
-    const r = Math.random();
-    if (dist < 120) {
-      // Gentle intro: potholes, auto, cow, barricade
-      if (r < 0.34) return 'pothole';
-      if (r < 0.56) return 'barricade';
-      if (r < 0.78) return 'cow';
-      return 'auto';
+  // ==================== SPAWNING & SURPRISE EVENTS ====================
+  function chooseObstacleType(mission) {
+    let r = Math.random();
+    for (const [type, weight] of mission.pool) {
+      r -= weight;
+      if (r <= 0) return type;
     }
-    if (dist < 350) {
-      if (r < 0.22) return 'pothole';
-      if (r < 0.40) return 'broken';
-      if (r < 0.56) return 'barricade';
-      if (r < 0.72) return 'cow';
-      if (r < 0.88) return 'auto';
-      return 'bus';
-    }
-    // Full rush hour!
-    if (r < 0.17) return 'pothole';
-    if (r < 0.34) return 'broken';
-    if (r < 0.48) return 'barricade';
-    if (r < 0.63) return 'cow';
-    if (r < 0.82) return 'auto';
-    return 'bus';
+    return mission.pool[0][0];
   }
 
   function spawnObstacle() {
     const layout = renderer.getLayout();
-    const type = chooseObstacleType();
+    const m = currentMission();
+    const type = chooseObstacleType(m);
     const def = OBSTACLE_DEFS[type];
 
-    // Pick lane with fairness guard so both lanes are never sealed simultaneously
     let lane = Math.random() < 0.5 ? 0 : 1;
-    if (lane === state.lastSpawnLane && state.sameLaneCount >= 2) {
-      lane = 1 - lane;
-    }
+    if (lane === state.lastSpawnLane && state.sameLaneCount >= 2) lane = 1 - lane;
 
-    // Check if opposite lane currently holds a tall vehicle near spawn zone
     const spawnX = renderer.width + def.w * 0.7 + 90;
     const otherLaneBlocked = state.obstacles.some(
-      (o) => o.lane === 1 - lane && !OBSTACLE_DEFS[o.type].groundHazard && o.x > spawnX - 360
+      (o) => o.lane === 1 - lane && !o.groundHazard && o.x > spawnX - 380
     );
     const sameLaneCrowded = state.obstacles.some(
-      (o) => o.lane === lane && o.x > spawnX - (def.w * 0.5 + OBSTACLE_DEFS[o.type].w * 0.5 + 150)
+      (o) => o.lane === lane && o.x > spawnX - (def.w * 0.5 + o.w * 0.5 + 150)
     );
 
     if (sameLaneCrowded && !otherLaneBlocked) {
       lane = 1 - lane;
     } else if (!def.groundHazard && otherLaneBlocked) {
-      // Downgrade to a jumpable ground hazard so player always has a fair path
-      const fallbackType = Math.random() < 0.5 ? 'pothole' : 'barricade';
-      return createObstacle(fallbackType, lane, spawnX, layout);
+      const fallbacks = m.id >= 1 ? ['pothole', 'waterlog', 'dog'] : ['pothole', 'barricade'];
+      return createObstacle(fallbacks[Math.floor(Math.random() * fallbacks.length)], lane, spawnX, layout, m.trafficSpeedMult);
     }
 
-    if (lane === state.lastSpawnLane) {
-      state.sameLaneCount++;
-    } else {
+    if (lane === state.lastSpawnLane) state.sameLaneCount++;
+    else {
       state.lastSpawnLane = lane;
       state.sameLaneCount = 1;
     }
 
-    // Occasional distant bus horn warning for atmosphere!
-    if (type === 'bus' && Math.random() < 0.55) {
-      sound.playHorn('bus');
+    if ((type === 'bus' || type === 'truck' || type === 'auto') && Math.random() < 0.45) {
+      sound.playHorn(type);
     }
 
-    createObstacle(type, lane, spawnX, layout);
+    createObstacle(type, lane, spawnX, layout, m.trafficSpeedMult);
   }
 
-  function createObstacle(type, lane, x, layout) {
+  function triggerSurpriseEvent() {
+    const m = currentMission();
+    const ev = m.surpriseEvents[Math.floor(Math.random() * m.surpriseEvents.length)];
+    const layout = renderer.getLayout();
+    const lane = Math.random() < 0.5 ? 0 : 1;
+    const sx = renderer.width + 180;
+
+    if (ev === 'jam') {
+      showWarning('SURPRISE: TRAFFIC JAM IN ONE LANE!');
+      createObstacle('auto', lane, sx, layout, m.trafficSpeedMult * 0.85);
+      createObstacle('car', lane, sx + 175, layout, m.trafficSpeedMult * 0.85);
+      createObstacle('bike', lane, sx + 320, layout, m.trafficSpeedMult * 0.85);
+      sound.playHorn('auto');
+    } else if (ev === 'dog_dash') {
+      showWarning('SURPRISE: STRAY DOGS DASHING!');
+      createObstacle('dog', lane, sx, layout, m.trafficSpeedMult * 1.15);
+      createObstacle('dog', 1 - lane, sx + 220, layout, m.trafficSpeedMult * 1.15);
+    } else if (ev === 'waterlog') {
+      showWarning('SURPRISE: WATERLOGGED STRETCH!');
+      createObstacle('waterlog', lane, sx, layout, 1);
+      createObstacle('waterlog', 1 - lane, sx + 210, layout, 1);
+    } else if (ev === 'construction') {
+      showWarning('SURPRISE: ROAD CONSTRUCTION AHEAD!');
+      createObstacle('construction', lane, sx, layout, 1);
+      createObstacle('broken', lane, sx + 185, layout, 1);
+    } else {
+      showWarning('SURPRISE: COWS CROSSING!');
+      createObstacle('cow', lane, sx, layout, 1);
+      createObstacle('cow', 1 - lane, sx + 240, layout, 1);
+    }
+    state.spawnTimer = 2.0; // Breathing room right after event
+  }
+
+  function createObstacle(type, lane, x, layout, speedMult = 1) {
     const def = OBSTACLE_DEFS[type];
     state.obstacles.push({
       type,
@@ -570,13 +826,14 @@
       jumpClearZ: def.jumpClearZ,
       damage: def.damage,
       score: def.score,
-      extraSpeed: def.extraSpeed,
+      extraSpeed: def.extraSpeed * speedMult,
       groundHazard: def.groundHazard,
       label: def.label,
       variant: Math.random() < 0.5 ? 0 : 1,
       phase: Math.random() * Math.PI * 2,
       hit: false,
       passed: false,
+      nearMissed: false,
     });
   }
 
@@ -584,31 +841,27 @@
     const layout = renderer.getLayout();
     const lane = Math.random() < 0.5 ? 0 : 1;
     const x = renderer.width + 80;
-    // Don't spawn right inside a bus
-    const blocked = state.obstacles.some((o) => o.lane === lane && Math.abs(o.x - x) < 160);
-    if (blocked) return;
-    state.pickups.push({
-      lane,
-      x,
-      y: layout.laneYs[lane],
-      phase: Math.random() * Math.PI * 2,
-    });
+    if (state.obstacles.some((o) => o.lane === lane && Math.abs(o.x - x) < 160)) return;
+    state.pickups.push({ lane, x, y: layout.laneYs[lane], phase: Math.random() * Math.PI * 2 });
   }
 
-  // Update Loop
+  // ==================== MAIN UPDATE ====================
   function update(dt) {
     state.time += dt;
 
-    if (state.gameoverLock > 0) {
-      state.gameoverLock = Math.max(0, state.gameoverLock - dt);
-    }
+    if (state.gameoverLock > 0) state.gameoverLock = Math.max(0, state.gameoverLock - dt);
+    if (state.cutsceneLock > 0) state.cutsceneLock = Math.max(0, state.cutsceneLock - dt);
 
-    // Decay screen flashes and shake
     state.shake = Math.max(0, state.shake - dt * 28);
     state.damageFlash = Math.max(0, state.damageFlash - dt * 2.1);
     state.hitFlash = Math.max(0, state.hitFlash - dt * 3.8);
 
-    // Update particles & floating texts even during gameover briefly
+    if (state.warningTimer > 0) {
+      state.warningTimer -= dt;
+      if (state.warningTimer <= 0) warningBanner.classList.add('hidden');
+    }
+
+    // Update particles & floating texts
     for (let i = state.particles.length - 1; i >= 0; i--) {
       const pt = state.particles[i];
       pt.x += pt.vx * dt;
@@ -625,8 +878,13 @@
       if (ft.life <= 0) state.floatingTexts.splice(i, 1);
     }
 
+    if (state.mode === 'cutscene') {
+      cutscenes.update(dt);
+      return;
+    }
+
     if (state.mode === 'menu') {
-      // Gentle living street demo cruise
+      state.theme = currentMission().theme;
       const demoSpeed = 230;
       state.scroll += demoSpeed * dt;
       state.speedPx = demoSpeed;
@@ -635,8 +893,23 @@
       state.player.tilt = Math.sin(state.time * 2.1) * 0.01;
       state.player.lean = 0.05;
       syncPlayerY();
-      if (Math.random() < 0.25) {
-        spawnDust(state.player.x - 36, state.player.y + 1, 1, '#c9b492', 75);
+      if (Math.random() < 0.25) spawnDust(state.player.x - 36, state.player.y + 1, 1, '#c9b492', 75);
+      return;
+    }
+
+    if (state.mode === 'crashing') {
+      state.crashTimer -= dt;
+      state.speedPx = Math.max(0, state.speedPx - dt * 420);
+      state.scroll += state.speedPx * dt;
+      state.player.tilt += (-0.62 - state.player.tilt) * Math.min(1, dt * 8);
+      state.player.z = Math.max(0, state.player.z - dt * 160);
+      state.player.wheelAngle += (state.speedPx * dt) / 16;
+      if (Math.random() < 0.55) {
+        spawnSparks(state.player.x - 8, state.player.y - 4, 2);
+        spawnDust(state.player.x - 24, state.player.y, 2, '#5c5248', 110);
+      }
+      if (state.crashTimer <= 0) {
+        triggerGameOver();
       }
       return;
     }
@@ -645,45 +918,54 @@
 
     const layout = renderer.getLayout();
     const p = state.player;
+    const m = currentMission();
 
-    // Gradual speed progression over distance
-    state.baseSpeed = Math.min(MAX_SPEED_PX, 320 + state.distance * 0.34);
+    // Progressive speed system: ramps smoothly with BOTH distance and score up to mission max cap
+    const progressFactor = clamp(state.distance / m.targetDist, 0, 1);
+    const scoreBoost = Math.min(55, state.score * 0.018);
+    state.baseSpeed = clamp(m.startSpeed + progressFactor * (m.maxSpeed - m.startSpeed) * 0.85 + scoreBoost, m.startSpeed, m.maxSpeed);
 
-    // Horizontal throttle / brake input
     const throttle = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
-    const targetOffset = throttle;
-    p.xOffset += (targetOffset - p.xOffset) * Math.min(1, dt * 6.5);
+    p.xOffset += (throttle - p.xOffset) * Math.min(1, dt * 6.5);
     updatePlayerBaseX();
 
-    const speedMod = throttle > 0 ? 1.2 : throttle < 0 ? 0.78 : 1;
-    state.speedPx += (state.baseSpeed * speedMod - state.speedPx) * Math.min(1, dt * 5.2);
+    const waterSlow = state.slowTimer > 0 ? 0.72 : 1;
+    if (state.slowTimer > 0) state.slowTimer = Math.max(0, state.slowTimer - dt);
 
-    // Advance world scroll, distance & score
+    const speedMod = (throttle > 0 ? 1.16 : throttle < 0 ? 0.76 : 1) * waterSlow;
+    const targetSpeed = Math.min(m.maxSpeed + 45, state.baseSpeed * speedMod);
+    state.speedPx += (targetSpeed - state.speedPx) * Math.min(1, dt * 5.2);
+
     const dx = state.speedPx * dt;
     state.scroll += dx;
-    const meters = dx * 0.038;
+    const meters = dx / PIXELS_PER_METER;
     state.distance += meters;
     state.score = state.distance * 2.4 + state.bonusScore;
 
-    // Wheel spin & suspension decay
+    // Show destination gate arch when within last ~34 meters
+    const remaining = m.targetDist - state.distance;
+    if (remaining <= 38) {
+      state.goalArchX = p.x + remaining * PIXELS_PER_METER;
+    } else {
+      state.goalArchX = null;
+    }
+
+    if (state.distance >= m.targetDist) {
+      completeMission();
+      return;
+    }
+
     p.wheelAngle += dx / 15.5;
     p.suspension = Math.max(0, p.suspension - dt * 3.8);
     p.lean += (throttle * 0.65 - p.lean) * Math.min(1, dt * 8);
 
-    // Smooth lane transition
     const laneDiff = p.lane - p.laneBlend;
     p.laneBlend += laneDiff * Math.min(1, dt * 13.5);
     syncPlayerY();
 
-    // Coyote time & jump buffer
-    if (p.grounded) {
-      p.coyote = 0.09;
-    } else {
-      p.coyote = Math.max(0, p.coyote - dt);
-    }
-    if (p.jumpBuffer > 0) {
-      p.jumpBuffer = Math.max(0, p.jumpBuffer - dt);
-    }
+    if (p.grounded) p.coyote = 0.09;
+    else p.coyote = Math.max(0, p.coyote - dt);
+    if (p.jumpBuffer > 0) p.jumpBuffer = Math.max(0, p.jumpBuffer - dt);
 
     if (p.jumpBuffer > 0 && p.coyote > 0) {
       p.vz = JUMP_VEL;
@@ -695,12 +977,10 @@
       spawnDust(p.x - 16, p.y + 3, 6, '#bda583', 110);
     }
 
-    // Vertical jump arc
     if (!p.grounded) {
       const gravityMult = (!keys.jumpHeld && p.vz > 0) ? 1.24 : 1.0;
       p.vz -= GRAVITY * gravityMult * dt;
       p.z += p.vz * dt;
-      // Pitch bike naturally with jump arc
       const targetTilt = clamp(-p.vz / 1600, -0.26, 0.22);
       p.tilt += (targetTilt - p.tilt) * Math.min(1, dt * 10);
 
@@ -713,100 +993,98 @@
         spawnDust(p.x - 20, p.y + 4, 7, '#a8906e', 120);
       }
     } else {
-      // Subtle road surface vibration + lane lean tilt
       const targetTilt = laneDiff * 0.09 - throttle * 0.03 + Math.sin(state.time * 18) * 0.008;
       p.tilt += (targetTilt - p.tilt) * Math.min(1, dt * 12);
-      if (Math.random() < 0.35) {
-        spawnDust(p.x - 36, p.y + 2, 1, '#bfa989', state.speedPx * 0.28);
+      if (Math.random() < 0.35) spawnDust(p.x - 36, p.y + 2, 1, '#bfa989', state.speedPx * 0.28);
+      if (state.health < 35 && Math.random() < 0.25) spawnDust(p.x - 42, p.y - 12, 1, '#48423d', 80);
+    }
+
+    if (p.invuln > 0) p.invuln = Math.max(0, p.invuln - dt);
+
+    sound.updateEngine(true, clamp((state.speedPx - 240) / 430, 0, 1), !p.grounded, throttle);
+
+    // Subtle ambient distant street horn for Indian traffic atmosphere
+    state.ambientHornTimer -= dt;
+    if (state.ambientHornTimer <= 0) {
+      sound.playHorn('ambient');
+      state.ambientHornTimer = 6.5 + Math.random() * 6.0;
+    }
+
+    // Stop spawning new obstacles in the final 26m so arrival is clean
+    if (remaining > 28) {
+      state.spawnTimer -= dt;
+      if (state.spawnTimer <= 0) {
+        spawnObstacle();
+        const gap = m.spawnMax - progressFactor * (m.spawnMax - m.spawnMin);
+        state.spawnTimer = Math.max(0.68, gap * (0.86 + Math.random() * 0.28));
       }
-      if (state.health < 35 && Math.random() < 0.25) {
-        spawnDust(p.x - 42, p.y - 12, 1, '#48423d', 80);
+
+      state.surpriseTimer -= dt;
+      if (state.surpriseTimer <= 0 && remaining > 95) {
+        triggerSurpriseEvent();
+        state.surpriseTimer = Math.max(11.5, 17.5 - m.id * 2.0) + Math.random() * 4.5;
       }
     }
 
-    if (p.invuln > 0) {
-      p.invuln = Math.max(0, p.invuln - dt);
-    }
-
-    // Engine sound update
-    sound.updateEngine(true, clamp((state.speedPx - 240) / 420, 0, 1), !p.grounded, throttle);
-
-    // Spawn obstacles
-    state.spawnTimer -= dt;
-    if (state.spawnTimer <= 0) {
-      spawnObstacle();
-      const difficulty = clamp(state.distance / 1100, 0, 1);
-      const minGap = 1.15 - difficulty * 0.42;
-      const maxGap = 2.05 - difficulty * 0.72;
-      state.spawnTimer = minGap + Math.random() * (maxGap - minGap);
-    }
-
-    // Spawn cutting chai health pickup occasionally
     state.pickupTimer -= dt;
-    if (state.pickupTimer <= 0) {
-      if (state.health < 95 || Math.random() < 0.45) {
-        spawnPickup();
-      }
-      state.pickupTimer = 14 + Math.random() * 8;
+    if (state.pickupTimer <= 0 && remaining > 60) {
+      if (state.health < 95 || Math.random() < 0.45) spawnPickup();
+      state.pickupTimer = 13 + Math.random() * 7;
     }
 
-    // Update obstacles & collision detection
     const playerHalfW = 28 * p.scale;
     for (let i = state.obstacles.length - 1; i >= 0; i--) {
       const obs = state.obstacles[i];
       obs.x -= (state.speedPx + obs.extraSpeed) * dt;
       obs.y = layout.laneYs[obs.lane];
 
-      // Subtle exhaust puff from oncoming auto/bus
-      if ((obs.type === 'auto' || obs.type === 'bus') && Math.random() < 0.14) {
+      if (['auto', 'bus', 'truck'].includes(obs.type) && Math.random() < 0.14) {
         spawnDust(obs.x + obs.w * 0.48, obs.y - 10, 1, '#6f6a64', -40);
       }
 
-      // Check collision if same lane (forgiving lane threshold so switching feels responsive!)
       const sameLane = Math.abs(p.laneBlend - obs.lane) < 0.44;
-      if (!obs.hit && sameLane) {
-        const dxCenter = Math.abs(p.x - obs.x);
-        const hitDist = playerHalfW + obs.hitW * 0.44;
-        if (dxCenter < hitDist) {
-          if (p.z < obs.jumpClearZ) {
-            if (p.invuln <= 0) {
-              obs.hit = true;
-              applyHit(obs);
-              if (state.mode !== 'playing') return;
-            }
-          } else if (!obs.passed && obs.groundHazard) {
-            // Clean jump over hazard!
-            obs.passed = true;
-            state.dodged++;
-            state.bonusScore += obs.score;
-            addFloatingText(p.x, p.y - p.z - 68, `+${obs.score} JUMP`, '#ffe59c', 19);
+      const dxCenter = Math.abs(p.x - obs.x);
+      const hitDist = playerHalfW + obs.hitW * 0.44;
+
+      if (!obs.hit && sameLane && dxCenter < hitDist) {
+        if (p.z < obs.jumpClearZ) {
+          if (p.invuln <= 0) {
+            obs.hit = true;
+            applyHit(obs);
+            if (state.mode !== 'playing') return;
           }
+        } else if (!obs.passed && obs.groundHazard) {
+          obs.passed = true;
+          state.dodged++;
+          state.bonusScore += obs.score;
+          addFloatingText(p.x, p.y - p.z - 68, `+${obs.score} JUMP`, '#ffe59c', 19);
         }
       }
 
-      // Check passed / dodged bonus
+      // Near-miss bonus for squeezing past tall vehicles in the adjacent lane!
+      if (!obs.hit && !obs.nearMissed && !obs.groundHazard && !sameLane && dxCenter < hitDist * 0.92 && Math.abs(p.laneBlend - obs.lane) < 1.15) {
+        obs.nearMissed = true;
+        state.nearMisses++;
+        state.bonusScore += 40;
+        sound.playNearMiss();
+        addFloatingText(p.x + 8, p.y - p.z - 84, 'NEAR MISS! +40', '#8ef2c4', 18);
+      }
+
       if (!obs.hit && !obs.passed && obs.x + obs.w * 0.5 < p.x - 24) {
         obs.passed = true;
         state.dodged++;
         state.bonusScore += obs.score;
-        if (obs.type === 'bus' || obs.type === 'auto') {
-          addFloatingText(p.x + 12, p.y - p.z - 60, `+${obs.score}`, '#f7d890', 17);
-        }
       }
 
-      if (obs.x < -obs.w - 140) {
-        state.obstacles.splice(i, 1);
-      }
+      if (obs.x < -obs.w - 160) state.obstacles.splice(i, 1);
     }
 
-    // Update chai pickups
     for (let i = state.pickups.length - 1; i >= 0; i--) {
       const pk = state.pickups[i];
       pk.x -= state.speedPx * dt;
       pk.y = layout.laneYs[pk.lane];
 
-      const sameLane = Math.abs(p.laneBlend - pk.lane) < 0.5;
-      if (sameLane && Math.abs(pk.x - p.x) < 42 && p.z < 75) {
+      if (Math.abs(p.laneBlend - pk.lane) < 0.5 && Math.abs(pk.x - p.x) < 42 && p.z < 75) {
         const heal = Math.min(20, state.maxHealth - state.health);
         state.health = Math.min(state.maxHealth, state.health + 20);
         state.bonusScore += 80;
@@ -816,9 +1094,7 @@
         state.pickups.splice(i, 1);
         continue;
       }
-      if (pk.x < -80) {
-        state.pickups.splice(i, 1);
-      }
+      if (pk.x < -80) state.pickups.splice(i, 1);
     }
 
     updateHUD();
@@ -827,43 +1103,51 @@
   function applyHit(obs) {
     state.health = Math.max(0, state.health - obs.damage);
     state.lastCrashLabel = obs.label.toUpperCase();
-    state.shake = obs.type === 'bus' ? 14 : 9;
+    state.shake = obs.type === 'bus' || obs.type === 'truck' ? 15 : obs.type === 'waterlog' ? 6 : 9;
     state.damageFlash = 1.0;
     state.hitFlash = 0.85;
     state.player.invuln = 1.35;
     state.player.suspension = 1.0;
-    state.player.vz = Math.max(state.player.vz, 210);
-    state.player.grounded = false;
+
+    if (obs.type === 'waterlog') {
+      state.slowTimer = 1.1;
+      spawnSplash(state.player.x + 8, state.player.y, 18);
+    } else {
+      state.player.vz = Math.max(state.player.vz, 220);
+      state.player.grounded = false;
+      spawnSparks(state.player.x + 12, state.player.y - 22, 16);
+      spawnDust(state.player.x, state.player.y, 10, '#9c8364', 150);
+    }
 
     sound.playHit(obs.type);
-    spawnSparks(state.player.x + 12, state.player.y - 22, 16);
-    spawnDust(state.player.x, state.player.y, 10, '#9c8364', 150);
     addFloatingText(state.player.x, state.player.y - 78, `-${obs.damage} HP`, '#ff8a75', 24);
 
     healthPill.classList.remove('pulse');
     void healthPill.offsetWidth;
     healthPill.classList.add('pulse');
-
     updateHUD();
 
     if (state.health <= 0) {
-      triggerGameOver();
+      startCrashSequence();
     }
   }
 
-  // Main Animation Loop
+  // ==================== LOOP ====================
   let lastTs = performance.now();
   function frame(ts) {
     const dt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
     lastTs = ts;
 
     update(dt);
-    renderer.render(state);
-
+    if (state.mode === 'cutscene') {
+      cutscenes.render(renderer.width, renderer.height);
+    } else {
+      renderer.render(state);
+    }
     requestAnimationFrame(frame);
   }
 
-  // Keyboard Controls
+  // ==================== INPUT HANDLERS ====================
   window.addEventListener('keydown', (e) => {
     const code = e.code;
     const isSpace = code === 'Space' || e.key === ' ';
@@ -871,13 +1155,18 @@
       e.preventDefault();
     }
 
+    if (state.mode === 'cutscene' && state.cutsceneLock <= 0 && (isSpace || code === 'Enter' || code === 'Escape')) {
+      cutscenes.skip();
+      return;
+    }
+
     if (state.mode === 'menu' && (code === 'Enter' || isSpace)) {
-      startGame();
+      startMission(state.missionIndex, true);
       return;
     }
 
     if (state.mode === 'gameover' && state.gameoverLock <= 0 && (code === 'Enter' || isSpace)) {
-      startGame();
+      startMission(state.missionIndex, false);
       return;
     }
 
@@ -899,17 +1188,11 @@
       return;
     }
 
-    if (code === 'ArrowUp' || code === 'KeyW') {
-      switchLane(0);
-    } else if (code === 'ArrowDown' || code === 'KeyS') {
-      switchLane(1);
-    } else if (isSpace) {
-      if (!e.repeat) requestJump();
-    } else if (code === 'ArrowLeft' || code === 'KeyA') {
-      keys.left = true;
-    } else if (code === 'ArrowRight' || code === 'KeyD') {
-      keys.right = true;
-    }
+    if (code === 'ArrowUp' || code === 'KeyW') switchLane(0);
+    else if (code === 'ArrowDown' || code === 'KeyS') switchLane(1);
+    else if (isSpace && !e.repeat) requestJump();
+    else if (code === 'ArrowLeft' || code === 'KeyA') keys.left = true;
+    else if (code === 'ArrowRight' || code === 'KeyD') keys.right = true;
   });
 
   window.addEventListener('keyup', (e) => {
@@ -926,13 +1209,32 @@
     if (state.mode === 'playing') pauseGame();
   });
 
-  // Button Events
-  btnStart.addEventListener('click', startGame);
-  btnRestart.addEventListener('click', startGame);
-  btnPauseRestart.addEventListener('click', startGame);
+  // Mission selector buttons
+  missionCards.forEach((card) => {
+    card.addEventListener('click', () => {
+      const idx = Number(card.dataset.mission);
+      if (idx < save.unlocked) {
+        state.missionIndex = idx;
+        state.theme = currentMission().theme;
+        updateMenuUI();
+      }
+    });
+  });
+
+  btnStart.addEventListener('click', () => startMission(state.missionIndex, true));
+  btnSkipCutscene.addEventListener('click', () => cutscenes.skip());
+  btnRestart.addEventListener('click', () => startMission(state.missionIndex, false));
+  btnPauseRestart.addEventListener('click', () => startMission(state.missionIndex, false));
   btnResume.addEventListener('click', resumeGame);
   btnPauseMenu.addEventListener('click', returnToMenu);
   btnGameoverMenu.addEventListener('click', returnToMenu);
+  btnCompleteMenu.addEventListener('click', returnToMenu);
+  btnCompleteReplay.addEventListener('click', () => startMission(state.missionIndex, false));
+  btnNextMission.addEventListener('click', () => {
+    const nextIdx = Math.min(MISSIONS.length - 1, state.missionIndex + 1);
+    startMission(nextIdx, true);
+  });
+
   btnPause.addEventListener('click', () => {
     if (state.mode === 'playing') pauseGame();
     else if (state.mode === 'paused') resumeGame();
@@ -947,7 +1249,7 @@
   btnMute.addEventListener('click', toggleSoundHandler);
   btnMenuSound.addEventListener('click', toggleSoundHandler);
 
-  // Mobile Touch Button Bindings (multi-touch safe)
+  // Mobile Touch Controls
   function bindTouchButton(el, onDown, onUp) {
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -971,7 +1273,6 @@
   bindTouchButton(touchBrake, () => { keys.left = true; }, () => { keys.left = false; });
   bindTouchButton(touchJump, () => requestJump(), () => releaseJump());
 
-  // Canvas swipe-up/down for natural mobile lane switching
   let swipeStartY = null;
   let swipeStartX = null;
   canvas.addEventListener('pointerdown', (e) => {
@@ -1006,6 +1307,6 @@
   window.addEventListener('orientationchange', () => setTimeout(resize, 120));
   resize();
   updateSoundUI();
-  updateBestUI();
+  updateMenuUI();
   requestAnimationFrame(frame);
 })();
